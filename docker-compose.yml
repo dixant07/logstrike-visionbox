@@ -1,0 +1,104 @@
+services:
+  # ===========================================================================
+  # VisionBox API
+  # ===========================================================================
+  visionbox:
+    build:
+      context: .
+      target: dev
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./src:/app/src
+      - ./data:/app/data
+      - ./config:/app/config
+    environment:
+      - DEBUG=true
+      - DB_URL=sqlite:////app/data/visionbox.db
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - redis
+    restart: unless-stopped
+
+  # ===========================================================================
+  # Redis - Cache and Message Queue
+  # ===========================================================================
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    restart: unless-stopped
+
+  # ===========================================================================
+  # MinIO - Object Storage (Optional)
+  # ===========================================================================
+  minio:
+    image: minio/minio:latest
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    environment:
+      - MINIO_ROOT_USER=minioadmin
+      - MINIO_ROOT_PASSWORD=minioadmin
+    command: server /data --console-address ":9001"
+    profiles:
+      - storage
+    restart: unless-stopped
+
+  # ===========================================================================
+  # TimescaleDB - Time-Series Database (Optional, for production)
+  # ===========================================================================
+  timescaledb:
+    image: timescale/timescaledb:latest-pg15
+    ports:
+      - "5432:5432"
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_USER=visionbox
+      - POSTGRES_PASSWORD=visionbox
+      - POSTGRES_DB=visionbox
+    profiles:
+      - production
+    restart: unless-stopped
+
+  # ===========================================================================
+  # Grafana - Dashboards (Optional)
+  # ===========================================================================
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    profiles:
+      - monitoring
+    restart: unless-stopped
+
+  # ===========================================================================
+  # Prometheus - Metrics (Optional)
+  # ===========================================================================
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    profiles:
+      - monitoring
+    restart: unless-stopped
+
+volumes:
+  redis_data:
+  minio_data:
+  timescale_data:
+  grafana_data:
+  prometheus_data:

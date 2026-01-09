@@ -1,0 +1,1987 @@
+openapi: 3.1.0
+info:
+  title: VisionBox AI Platform API
+  description: |
+    Enterprise-grade AI vision platform API for edge-first deployment with optional cloud offload.
+    Supports cascaded pipelines for object detection, tracking, clustering, and vision reasoning.
+  version: 1.0.0
+  contact:
+    name: VisionBox Team
+  license:
+    name: Proprietary
+
+servers:
+  - url: http://localhost:8000/api/v1
+    description: Edge device (Jetson)
+  - url: https://{cloud-region}.visionbox.io/api/v1
+    description: Cloud API (optional)
+    variables:
+      cloud-region:
+        default: us-central1
+        enum: [us-central1, europe-west1, asia-east1]
+
+tags:
+  - name: Pipelines
+    description: Pipeline lifecycle management
+  - name: Cameras
+    description: Camera and stream management
+  - name: Inference
+    description: Real-time and batch inference endpoints
+  - name: Configuration
+    description: System and model configuration
+  - name: Events
+    description: Events, alerts, and notifications
+  - name: Analytics
+    description: Analytics and reporting
+  - name: Health
+    description: System health and diagnostics
+
+# ============================================================================
+# PATHS
+# ============================================================================
+paths:
+  # --------------------------------------------------------------------------
+  # PIPELINE MANAGEMENT
+  # --------------------------------------------------------------------------
+  /pipelines:
+    get:
+      tags: [Pipelines]
+      summary: List all pipelines
+      description: Returns all configured pipelines with their current status
+      operationId: listPipelines
+      parameters:
+        - $ref: '#/components/parameters/StatusFilter'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200':
+          description: List of pipelines
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PipelineList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+    post:
+      tags: [Pipelines]
+      summary: Create a new pipeline
+      description: |
+        Creates a new pipeline from configuration. The pipeline will be validated
+        but not started automatically.
+      operationId: createPipeline
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PipelineConfig'
+          application/x-yaml:
+            schema:
+              type: string
+              description: Pipeline configuration in YAML format
+      responses:
+        '201':
+          description: Pipeline created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Pipeline'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          description: Pipeline with same name already exists
+
+  /pipelines/{pipelineId}:
+    parameters:
+      - $ref: '#/components/parameters/PipelineId'
+    
+    get:
+      tags: [Pipelines]
+      summary: Get pipeline details
+      operationId: getPipeline
+      responses:
+        '200':
+          description: Pipeline details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Pipeline'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [Pipelines]
+      summary: Update pipeline configuration
+      description: Updates pipeline config. Pipeline must be stopped first.
+      operationId: updatePipeline
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PipelineConfig'
+      responses:
+        '200':
+          description: Pipeline updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Pipeline'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          description: Pipeline is running, stop it first
+
+    delete:
+      tags: [Pipelines]
+      summary: Delete a pipeline
+      description: Deletes pipeline. Must be stopped first.
+      operationId: deletePipeline
+      responses:
+        '204':
+          description: Pipeline deleted
+        '409':
+          description: Pipeline is running
+
+  /pipelines/{pipelineId}/start:
+    parameters:
+      - $ref: '#/components/parameters/PipelineId'
+    post:
+      tags: [Pipelines]
+      summary: Start a pipeline
+      operationId: startPipeline
+      responses:
+        '200':
+          description: Pipeline started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Pipeline'
+        '409':
+          description: Pipeline already running
+
+  /pipelines/{pipelineId}/stop:
+    parameters:
+      - $ref: '#/components/parameters/PipelineId'
+    post:
+      tags: [Pipelines]
+      summary: Stop a pipeline
+      operationId: stopPipeline
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                graceful:
+                  type: boolean
+                  default: true
+                  description: Wait for current frame to complete
+                timeout_seconds:
+                  type: integer
+                  default: 30
+      responses:
+        '200':
+          description: Pipeline stopped
+        '409':
+          description: Pipeline not running
+
+  /pipelines/{pipelineId}/metrics:
+    parameters:
+      - $ref: '#/components/parameters/PipelineId'
+    get:
+      tags: [Pipelines]
+      summary: Get pipeline metrics
+      operationId: getPipelineMetrics
+      parameters:
+        - name: window
+          in: query
+          schema:
+            type: string
+            enum: [1m, 5m, 15m, 1h, 24h]
+            default: 5m
+      responses:
+        '200':
+          description: Pipeline metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PipelineMetrics'
+
+  /pipelines/{pipelineId}/stages/{stageId}/offload:
+    parameters:
+      - $ref: '#/components/parameters/PipelineId'
+      - name: stageId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Pipelines]
+      summary: Toggle cloud offload for a stage
+      description: Dynamically enable/disable cloud offload for a specific pipeline stage
+      operationId: toggleStageOffload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled:
+                  type: boolean
+                trigger:
+                  type: string
+                  description: Trigger condition (e.g., "gpu_util > 85%")
+      responses:
+        '200':
+          description: Offload configuration updated
+        '400':
+          description: Cloud offload not supported for this stage
+
+  # --------------------------------------------------------------------------
+  # CAMERA/STREAM MANAGEMENT
+  # --------------------------------------------------------------------------
+  /cameras:
+    get:
+      tags: [Cameras]
+      summary: List all cameras
+      operationId: listCameras
+      parameters:
+        - $ref: '#/components/parameters/StatusFilter'
+      responses:
+        '200':
+          description: List of cameras
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CameraList'
+
+    post:
+      tags: [Cameras]
+      summary: Register a new camera
+      operationId: createCamera
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CameraConfig'
+      responses:
+        '201':
+          description: Camera registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Camera'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+
+  /cameras/{cameraId}:
+    parameters:
+      - $ref: '#/components/parameters/CameraId'
+    
+    get:
+      tags: [Cameras]
+      summary: Get camera details
+      operationId: getCamera
+      responses:
+        '200':
+          description: Camera details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Camera'
+
+    put:
+      tags: [Cameras]
+      summary: Update camera configuration
+      operationId: updateCamera
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CameraConfig'
+      responses:
+        '200':
+          description: Camera updated
+
+    delete:
+      tags: [Cameras]
+      summary: Remove a camera
+      operationId: deleteCamera
+      responses:
+        '204':
+          description: Camera removed
+
+  /cameras/{cameraId}/snapshot:
+    parameters:
+      - $ref: '#/components/parameters/CameraId'
+    get:
+      tags: [Cameras]
+      summary: Get current frame snapshot
+      operationId: getCameraSnapshot
+      responses:
+        '200':
+          description: Current frame
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        '503':
+          description: Camera not available
+
+  /cameras/{cameraId}/calibration:
+    parameters:
+      - $ref: '#/components/parameters/CameraId'
+    get:
+      tags: [Cameras]
+      summary: Get camera calibration data
+      operationId: getCameraCalibration
+      responses:
+        '200':
+          description: Calibration data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CameraCalibration'
+
+    put:
+      tags: [Cameras]
+      summary: Update camera calibration
+      operationId: updateCameraCalibration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CameraCalibration'
+      responses:
+        '200':
+          description: Calibration updated
+
+  /cameras/{cameraId}/zones:
+    parameters:
+      - $ref: '#/components/parameters/CameraId'
+    get:
+      tags: [Cameras]
+      summary: Get monitoring zones for camera
+      operationId: getCameraZones
+      responses:
+        '200':
+          description: Zone definitions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Zone'
+
+    put:
+      tags: [Cameras]
+      summary: Update monitoring zones
+      operationId: updateCameraZones
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/Zone'
+      responses:
+        '200':
+          description: Zones updated
+
+  # --------------------------------------------------------------------------
+  # INFERENCE APIs
+  # --------------------------------------------------------------------------
+  /inference/detect:
+    post:
+      tags: [Inference]
+      summary: Run object detection on image
+      description: Synchronous detection using RF-DETR
+      operationId: detectObjects
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image:
+                  type: string
+                  format: binary
+                confidence_threshold:
+                  type: number
+                  default: 0.5
+                classes:
+                  type: array
+                  items:
+                    type: string
+                  description: Filter to specific classes
+          application/json:
+            schema:
+              type: object
+              required: [image_base64]
+              properties:
+                image_base64:
+                  type: string
+                  format: byte
+                confidence_threshold:
+                  type: number
+                  default: 0.5
+      responses:
+        '200':
+          description: Detection results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetectionResult'
+
+  /inference/track:
+    post:
+      tags: [Inference]
+      summary: Track objects across frames
+      description: Update tracker with new frame, returns updated tracks
+      operationId: trackObjects
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [session_id, detections]
+              properties:
+                session_id:
+                  type: string
+                  description: Tracking session ID
+                frame_id:
+                  type: integer
+                detections:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/Detection'
+                image_base64:
+                  type: string
+                  format: byte
+                  description: Optional frame for SAM2 mask refinement
+      responses:
+        '200':
+          description: Tracking results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrackingResult'
+
+  /inference/embed:
+    post:
+      tags: [Inference]
+      summary: Generate embeddings using SigLIP
+      description: Generate visual embeddings for clustering/similarity
+      operationId: generateEmbeddings
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [images]
+              properties:
+                images:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                  maxItems: 32
+      responses:
+        '200':
+          description: Embeddings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  embeddings:
+                    type: array
+                    items:
+                      type: array
+                      items:
+                        type: number
+                    description: List of embedding vectors
+
+  /inference/reason:
+    post:
+      tags: [Inference]
+      summary: Vision reasoning with SmolVLM2
+      description: |
+        Perform visual reasoning tasks: OCR, sentiment, behavior analysis, etc.
+        Runs on edge (quantized) by default, can offload to cloud.
+      operationId: visionReasoning
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image, prompt]
+              properties:
+                image:
+                  type: string
+                  format: binary
+                prompt:
+                  type: string
+                  description: Question or task description
+                  example: "What text is visible in this image?"
+                task:
+                  type: string
+                  enum: [ocr, sentiment, behavior, describe, custom]
+                  default: custom
+                max_tokens:
+                  type: integer
+                  default: 128
+                  maximum: 512
+                force_cloud:
+                  type: boolean
+                  default: false
+                  description: Force execution on cloud (if available)
+      responses:
+        '200':
+          description: Reasoning result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReasoningResult'
+
+  /inference/cluster:
+    post:
+      tags: [Inference]
+      summary: Cluster embeddings
+      description: Cluster provided embeddings using UMAP + K-Means
+      operationId: clusterEmbeddings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [embeddings]
+              properties:
+                embeddings:
+                  type: array
+                  items:
+                    type: array
+                    items:
+                      type: number
+                n_clusters:
+                  type: integer
+                  description: Number of clusters (auto if not specified)
+                umap_n_components:
+                  type: integer
+                  default: 50
+      responses:
+        '200':
+          description: Clustering results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusteringResult'
+
+  # --------------------------------------------------------------------------
+  # CONFIGURATION APIs
+  # --------------------------------------------------------------------------
+  /config/models:
+    get:
+      tags: [Configuration]
+      summary: List available models
+      operationId: listModels
+      responses:
+        '200':
+          description: Available models
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ModelInfo'
+
+  /config/models/{modelId}:
+    parameters:
+      - name: modelId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Configuration]
+      summary: Get model configuration
+      operationId: getModelConfig
+      responses:
+        '200':
+          description: Model configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelConfig'
+
+    patch:
+      tags: [Configuration]
+      summary: Update model configuration
+      operationId: updateModelConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelConfigUpdate'
+      responses:
+        '200':
+          description: Configuration updated
+
+  /config/cloud:
+    get:
+      tags: [Configuration]
+      summary: Get cloud offload configuration
+      operationId: getCloudConfig
+      responses:
+        '200':
+          description: Cloud configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloudConfig'
+
+    put:
+      tags: [Configuration]
+      summary: Update cloud offload configuration
+      operationId: updateCloudConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloudConfig'
+      responses:
+        '200':
+          description: Configuration updated
+
+  /config/industry/{industryId}:
+    parameters:
+      - name: industryId
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [retail, manufacturing, surveillance]
+    get:
+      tags: [Configuration]
+      summary: Get industry-specific configuration
+      operationId: getIndustryConfig
+      responses:
+        '200':
+          description: Industry configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndustryConfig'
+
+  # --------------------------------------------------------------------------
+  # EVENTS & ALERTS
+  # --------------------------------------------------------------------------
+  /events:
+    get:
+      tags: [Events]
+      summary: Query events
+      operationId: queryEvents
+      parameters:
+        - name: start_time
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: end_time
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: event_type
+          in: query
+          schema:
+            type: array
+            items:
+              type: string
+        - name: camera_id
+          in: query
+          schema:
+            type: string
+        - name: severity
+          in: query
+          schema:
+            type: string
+            enum: [info, warning, critical]
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+      responses:
+        '200':
+          description: Events list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventList'
+
+  /events/{eventId}:
+    parameters:
+      - name: eventId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Events]
+      summary: Get event details
+      operationId: getEvent
+      responses:
+        '200':
+          description: Event details with associated media
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+
+  /events/{eventId}/media:
+    parameters:
+      - name: eventId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Events]
+      summary: Get event media (image/video clip)
+      operationId: getEventMedia
+      responses:
+        '200':
+          description: Event media
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            video/mp4:
+              schema:
+                type: string
+                format: binary
+
+  /alerts/rules:
+    get:
+      tags: [Events]
+      summary: List alert rules
+      operationId: listAlertRules
+      responses:
+        '200':
+          description: Alert rules
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AlertRule'
+
+    post:
+      tags: [Events]
+      summary: Create alert rule
+      operationId: createAlertRule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AlertRule'
+      responses:
+        '201':
+          description: Rule created
+
+  /events/stream:
+    get:
+      tags: [Events]
+      summary: Stream events via SSE
+      description: Server-Sent Events stream for real-time event notifications
+      operationId: streamEvents
+      parameters:
+        - name: event_types
+          in: query
+          schema:
+            type: array
+            items:
+              type: string
+        - name: cameras
+          in: query
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: SSE stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  # --------------------------------------------------------------------------
+  # ANALYTICS
+  # --------------------------------------------------------------------------
+  /analytics/counts:
+    get:
+      tags: [Analytics]
+      summary: Get object counts over time
+      operationId: getObjectCounts
+      parameters:
+        - name: camera_id
+          in: query
+          schema:
+            type: string
+        - name: zone_id
+          in: query
+          schema:
+            type: string
+        - name: object_class
+          in: query
+          schema:
+            type: string
+          example: person
+        - name: start_time
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: end_time
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: granularity
+          in: query
+          schema:
+            type: string
+            enum: [1m, 5m, 15m, 1h, 1d]
+            default: 15m
+      responses:
+        '200':
+          description: Count time series
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CountAnalytics'
+
+  /analytics/dwell-time:
+    get:
+      tags: [Analytics]
+      summary: Get dwell time analytics
+      operationId: getDwellTimeAnalytics
+      parameters:
+        - name: zone_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: start_time
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: end_time
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Dwell time statistics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DwellTimeAnalytics'
+
+  /analytics/heatmap:
+    get:
+      tags: [Analytics]
+      summary: Get spatial heatmap data
+      operationId: getHeatmap
+      parameters:
+        - name: camera_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: start_time
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: end_time
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: resolution
+          in: query
+          schema:
+            type: integer
+            default: 50
+            description: Grid resolution (NxN)
+      responses:
+        '200':
+          description: Heatmap data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HeatmapData'
+            image/png:
+              schema:
+                type: string
+                format: binary
+
+  /analytics/trajectories:
+    get:
+      tags: [Analytics]
+      summary: Get trajectory data
+      operationId: getTrajectories
+      parameters:
+        - name: camera_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: start_time
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: end_time
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: min_duration
+          in: query
+          schema:
+            type: integer
+            description: Minimum track duration in seconds
+      responses:
+        '200':
+          description: Trajectory paths
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrajectoryData'
+
+  /analytics/queue:
+    get:
+      tags: [Analytics]
+      summary: Get queue analytics (retail)
+      operationId: getQueueAnalytics
+      parameters:
+        - name: zone_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: start_time
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: end_time
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Queue metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueAnalytics'
+
+  # --------------------------------------------------------------------------
+  # HEALTH & DIAGNOSTICS
+  # --------------------------------------------------------------------------
+  /health:
+    get:
+      tags: [Health]
+      summary: Health check
+      operationId: healthCheck
+      responses:
+        '200':
+          description: System healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+        '503':
+          description: System unhealthy
+
+  /health/gpu:
+    get:
+      tags: [Health]
+      summary: GPU status and utilization
+      operationId: getGpuStatus
+      responses:
+        '200':
+          description: GPU metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GpuStatus'
+
+  /health/models:
+    get:
+      tags: [Health]
+      summary: Model loading status
+      operationId: getModelStatus
+      responses:
+        '200':
+          description: Model status
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ModelStatus'
+
+# ============================================================================
+# COMPONENTS
+# ============================================================================
+components:
+  # --------------------------------------------------------------------------
+  # PARAMETERS
+  # --------------------------------------------------------------------------
+  parameters:
+    PipelineId:
+      name: pipelineId
+      in: path
+      required: true
+      schema:
+        type: string
+      description: Pipeline unique identifier
+
+    CameraId:
+      name: cameraId
+      in: path
+      required: true
+      schema:
+        type: string
+      description: Camera unique identifier
+
+    StatusFilter:
+      name: status
+      in: query
+      schema:
+        type: string
+        enum: [running, stopped, error, all]
+        default: all
+
+    PageSize:
+      name: page_size
+      in: query
+      schema:
+        type: integer
+        default: 50
+        maximum: 100
+
+    PageToken:
+      name: page_token
+      in: query
+      schema:
+        type: string
+
+  # --------------------------------------------------------------------------
+  # RESPONSES
+  # --------------------------------------------------------------------------
+  responses:
+    Unauthorized:
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    ValidationError:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ValidationError'
+
+  # --------------------------------------------------------------------------
+  # SCHEMAS
+  # --------------------------------------------------------------------------
+  schemas:
+    # --- Core Entities ---
+    Pipeline:
+      type: object
+      required: [id, name, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        status:
+          type: string
+          enum: [running, stopped, starting, stopping, error]
+        config:
+          $ref: '#/components/schemas/PipelineConfig'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        error_message:
+          type: string
+
+    PipelineConfig:
+      type: object
+      required: [name, input, stages]
+      properties:
+        name:
+          type: string
+          pattern: '^[a-z0-9_-]+$'
+        version:
+          type: string
+          default: "1.0"
+        deployment_mode:
+          type: string
+          enum: [edge_first, edge_only, cloud_first, hybrid]
+          default: edge_first
+        input:
+          $ref: '#/components/schemas/PipelineInput'
+        stages:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelineStage'
+        output:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelineOutput'
+
+    PipelineInput:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [rtsp, http, file, usb]
+        uri:
+          type: string
+        camera_id:
+          type: string
+        fps:
+          type: integer
+          default: 15
+        resolution:
+          type: array
+          items:
+            type: integer
+          minItems: 2
+          maxItems: 2
+
+    PipelineStage:
+      type: object
+      required: [name, model]
+      properties:
+        name:
+          type: string
+        model:
+          type: string
+          enum: [rf-detr, sam2, siglip-kmeans, smolvlm2, custom]
+        variant:
+          type: string
+        depends_on:
+          type: array
+          items:
+            type: string
+        parallel_group:
+          type: string
+        config:
+          type: object
+          additionalProperties: true
+        deployment:
+          $ref: '#/components/schemas/StageDeployment'
+
+    StageDeployment:
+      type: object
+      properties:
+        primary:
+          type: string
+          enum: [edge, cloud]
+          default: edge
+        edge_config:
+          type: object
+          properties:
+            device:
+              type: string
+              default: "cuda:0"
+            engine:
+              type: string
+              enum: [tensorrt, onnx, pytorch, llama.cpp]
+            precision:
+              type: string
+              enum: [fp32, fp16, int8, q4_k_m]
+            max_batch:
+              type: integer
+        cloud_offload:
+          type: object
+          properties:
+            enabled:
+              type: boolean
+              default: false
+            trigger:
+              type: string
+              description: Condition expression
+            cloud_config:
+              type: object
+              properties:
+                provider:
+                  type: string
+                  enum: [gcp, aws, azure]
+                instance:
+                  type: string
+                precision:
+                  type: string
+
+    PipelineOutput:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [timeseries_db, webhook, mqtt, kafka]
+        connection:
+          type: string
+        events:
+          type: array
+          items:
+            type: string
+
+    PipelineList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Pipeline'
+        next_page_token:
+          type: string
+        total_count:
+          type: integer
+
+    PipelineMetrics:
+      type: object
+      properties:
+        pipeline_id:
+          type: string
+        window:
+          type: string
+        fps:
+          type: number
+        latency_p50_ms:
+          type: number
+        latency_p99_ms:
+          type: number
+        gpu_utilization:
+          type: number
+        memory_used_mb:
+          type: number
+        frames_processed:
+          type: integer
+        errors:
+          type: integer
+        stage_metrics:
+          type: array
+          items:
+            type: object
+            properties:
+              stage_name:
+                type: string
+              latency_ms:
+                type: number
+              offloaded_to_cloud:
+                type: boolean
+
+    # --- Camera ---
+    Camera:
+      type: object
+      required: [id, name, status]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+          enum: [online, offline, error]
+        config:
+          $ref: '#/components/schemas/CameraConfig'
+        last_frame_at:
+          type: string
+          format: date-time
+
+    CameraConfig:
+      type: object
+      required: [name, uri]
+      properties:
+        name:
+          type: string
+        uri:
+          type: string
+          description: RTSP/HTTP stream URL or USB device path
+        type:
+          type: string
+          enum: [rtsp, http, usb, file]
+          default: rtsp
+        credentials:
+          type: object
+          properties:
+            username:
+              type: string
+            password:
+              type: string
+              format: password
+        resolution:
+          type: array
+          items:
+            type: integer
+        fps:
+          type: integer
+        location:
+          type: object
+          properties:
+            site:
+              type: string
+            area:
+              type: string
+            position:
+              type: string
+
+    CameraList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Camera'
+        total_count:
+          type: integer
+
+    CameraCalibration:
+      type: object
+      properties:
+        camera_id:
+          type: string
+        homography_matrix:
+          type: array
+          items:
+            type: array
+            items:
+              type: number
+          description: 3x3 perspective transform matrix
+        intrinsic_matrix:
+          type: array
+          items:
+            type: array
+            items:
+              type: number
+        distortion_coeffs:
+          type: array
+          items:
+            type: number
+        ground_plane:
+          type: object
+          properties:
+            reference_points:
+              type: array
+              items:
+                type: object
+                properties:
+                  image_point:
+                    type: array
+                    items:
+                      type: number
+                  world_point:
+                    type: array
+                    items:
+                      type: number
+
+    Zone:
+      type: object
+      required: [id, name, polygon]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+          enum: [roi, exclusion, tripwire, queue, entrance, exit]
+        polygon:
+          type: array
+          items:
+            type: object
+            properties:
+              x:
+                type: number
+              y:
+                type: number
+          description: Normalized coordinates (0-1)
+        direction:
+          type: string
+          enum: [in, out, both]
+          description: For tripwire zones
+        alerts:
+          type: object
+          properties:
+            max_count:
+              type: integer
+            max_dwell_seconds:
+              type: integer
+
+    # --- Inference Results ---
+    Detection:
+      type: object
+      required: [bbox, class_name, confidence]
+      properties:
+        bbox:
+          type: array
+          items:
+            type: number
+          minItems: 4
+          maxItems: 4
+          description: "[x1, y1, x2, y2] normalized"
+        class_name:
+          type: string
+        class_id:
+          type: integer
+        confidence:
+          type: number
+        attributes:
+          type: object
+          additionalProperties: true
+
+    DetectionResult:
+      type: object
+      properties:
+        frame_id:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        detections:
+          type: array
+          items:
+            $ref: '#/components/schemas/Detection'
+        inference_time_ms:
+          type: number
+        model_version:
+          type: string
+
+    Track:
+      type: object
+      properties:
+        track_id:
+          type: string
+        class_name:
+          type: string
+        bbox:
+          type: array
+          items:
+            type: number
+        confidence:
+          type: number
+        age_frames:
+          type: integer
+        velocity:
+          type: array
+          items:
+            type: number
+          description: "[vx, vy] pixels per frame"
+        state:
+          type: string
+          enum: [tentative, confirmed, deleted]
+
+    TrackingResult:
+      type: object
+      properties:
+        session_id:
+          type: string
+        frame_id:
+          type: integer
+        tracks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Track'
+        new_tracks:
+          type: array
+          items:
+            type: string
+        lost_tracks:
+          type: array
+          items:
+            type: string
+
+    ReasoningResult:
+      type: object
+      properties:
+        task:
+          type: string
+        response:
+          type: string
+        confidence:
+          type: number
+        tokens_used:
+          type: integer
+        executed_on:
+          type: string
+          enum: [edge, cloud]
+        inference_time_ms:
+          type: number
+
+    ClusteringResult:
+      type: object
+      properties:
+        n_clusters:
+          type: integer
+        labels:
+          type: array
+          items:
+            type: integer
+        cluster_centers:
+          type: array
+          items:
+            type: array
+            items:
+              type: number
+        silhouette_score:
+          type: number
+
+    # --- Configuration ---
+    ModelInfo:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+          enum: [detection, tracking, embedding, vlm, custom]
+        variants:
+          type: array
+          items:
+            type: string
+        edge_optimized:
+          type: boolean
+        gpu_memory_mb:
+          type: integer
+
+    ModelConfig:
+      type: object
+      properties:
+        model_id:
+          type: string
+        variant:
+          type: string
+        engine:
+          type: string
+        precision:
+          type: string
+        device:
+          type: string
+        parameters:
+          type: object
+          additionalProperties: true
+
+    ModelConfigUpdate:
+      type: object
+      properties:
+        precision:
+          type: string
+        device:
+          type: string
+        parameters:
+          type: object
+
+    CloudConfig:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        provider:
+          type: string
+          enum: [gcp, aws, azure]
+        region:
+          type: string
+        credentials:
+          type: object
+          properties:
+            type:
+              type: string
+              enum: [service_account, iam_role]
+            path:
+              type: string
+        default_instance:
+          type: string
+        max_concurrent_requests:
+          type: integer
+        timeout_seconds:
+          type: integer
+
+    IndustryConfig:
+      type: object
+      properties:
+        industry_id:
+          type: string
+        detection_classes:
+          type: array
+          items:
+            type: string
+        default_zones:
+          type: array
+          items:
+            $ref: '#/components/schemas/Zone'
+        alert_templates:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlertRule'
+        dashboard_widgets:
+          type: array
+          items:
+            type: string
+
+    # --- Events ---
+    Event:
+      type: object
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        camera_id:
+          type: string
+        zone_id:
+          type: string
+        severity:
+          type: string
+          enum: [info, warning, critical]
+        payload:
+          type: object
+          additionalProperties: true
+        thumbnail_url:
+          type: string
+        clip_url:
+          type: string
+
+    EventList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Event'
+        next_page_token:
+          type: string
+        total_count:
+          type: integer
+
+    AlertRule:
+      type: object
+      required: [name, condition, actions]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        enabled:
+          type: boolean
+          default: true
+        condition:
+          type: object
+          properties:
+            event_type:
+              type: string
+            zone_id:
+              type: string
+            threshold:
+              type: number
+            duration_seconds:
+              type: integer
+        actions:
+          type: array
+          items:
+            type: object
+            properties:
+              type:
+                type: string
+                enum: [webhook, email, sms, mqtt]
+              target:
+                type: string
+        cooldown_seconds:
+          type: integer
+          default: 60
+
+    # --- Analytics ---
+    CountAnalytics:
+      type: object
+      properties:
+        camera_id:
+          type: string
+        zone_id:
+          type: string
+        object_class:
+          type: string
+        data:
+          type: array
+          items:
+            type: object
+            properties:
+              timestamp:
+                type: string
+                format: date-time
+              count:
+                type: integer
+              entry:
+                type: integer
+              exit:
+                type: integer
+
+    DwellTimeAnalytics:
+      type: object
+      properties:
+        zone_id:
+          type: string
+        avg_dwell_seconds:
+          type: number
+        median_dwell_seconds:
+          type: number
+        p95_dwell_seconds:
+          type: number
+        total_visits:
+          type: integer
+        distribution:
+          type: array
+          items:
+            type: object
+            properties:
+              bucket:
+                type: string
+              count:
+                type: integer
+
+    HeatmapData:
+      type: object
+      properties:
+        camera_id:
+          type: string
+        resolution:
+          type: integer
+        data:
+          type: array
+          items:
+            type: array
+            items:
+              type: number
+        min_value:
+          type: number
+        max_value:
+          type: number
+
+    TrajectoryData:
+      type: object
+      properties:
+        camera_id:
+          type: string
+        trajectories:
+          type: array
+          items:
+            type: object
+            properties:
+              track_id:
+                type: string
+              class_name:
+                type: string
+              duration_seconds:
+                type: number
+              path:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    x:
+                      type: number
+                    y:
+                      type: number
+                    t:
+                      type: number
+
+    QueueAnalytics:
+      type: object
+      properties:
+        zone_id:
+          type: string
+        current_length:
+          type: integer
+        avg_length:
+          type: number
+        max_length:
+          type: integer
+        avg_wait_seconds:
+          type: number
+        data:
+          type: array
+          items:
+            type: object
+            properties:
+              timestamp:
+                type: string
+                format: date-time
+              queue_length:
+                type: integer
+
+    # --- Health ---
+    HealthStatus:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [healthy, degraded, unhealthy]
+        uptime_seconds:
+          type: integer
+        version:
+          type: string
+        components:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              status:
+                type: string
+              message:
+                type: string
+
+    GpuStatus:
+      type: object
+      properties:
+        device_count:
+          type: integer
+        devices:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: integer
+              name:
+                type: string
+              memory_total_mb:
+                type: integer
+              memory_used_mb:
+                type: integer
+              utilization_percent:
+                type: number
+              temperature_c:
+                type: integer
+              power_watts:
+                type: number
+
+    ModelStatus:
+      type: object
+      properties:
+        model_id:
+          type: string
+        variant:
+          type: string
+        status:
+          type: string
+          enum: [loaded, loading, unloaded, error]
+        device:
+          type: string
+        memory_mb:
+          type: integer
+        requests_processed:
+          type: integer
+        avg_latency_ms:
+          type: number
+
+    # --- Errors ---
+    Error:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+
+    ValidationError:
+      type: object
+      properties:
+        code:
+          type: string
+          default: VALIDATION_ERROR
+        message:
+          type: string
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+
+  # --------------------------------------------------------------------------
+  # SECURITY
+  # --------------------------------------------------------------------------
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    apiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+
+security:
+  - bearerAuth: []
+  - apiKeyAuth: []
