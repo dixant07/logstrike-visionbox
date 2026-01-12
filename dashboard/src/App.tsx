@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react'
 import './App.css'
+import { useWebSocket } from './hooks/useWebSocket'
+import { VideoFeed } from './components/VideoFeed'
 
 // Types
 interface Alert {
@@ -58,12 +60,61 @@ const mockStats: Stats = {
   conversionChange: 5.1,
 };
 
+const WS_BASE_URL = 'ws://localhost:8000/api/v1';
+
 function App() {
   const [currentTime, setCurrentTime] = useState(new Date());
   const [activeNav, setActiveNav] = useState('dashboard');
-  const [stats] = useState<Stats>(mockStats);
-  const [alerts] = useState<Alert[]>(mockAlerts);
-  const [cameras] = useState<CameraFeed[]>(mockCameras);
+
+  // State for real-time data
+  const [stats, setStats] = useState<Stats>(mockStats);
+  const [alerts, setAlerts] = useState<Alert[]>(mockAlerts);
+  const [cameras, setCameras] = useState<CameraFeed[]>(mockCameras);
+  const [systemMetrics, setSystemMetrics] = useState<any>(null);
+
+  // WebSocket connections
+  const { isConnected: isMetricsConnected } = useWebSocket(`${WS_BASE_URL}/metrics`, {
+    onMessage: (data) => {
+      if (data.type === 'metrics') {
+        const metrics = data as any;
+        // Update cameras based on pipelines
+        if (metrics.pipelines) {
+          setCameras(prev => prev.map(cam => {
+            const pipeline = metrics.pipelines.find((p: any) => p.pipeline_id === cam.id);
+            if (pipeline) {
+              return { ...cam, fps: pipeline.fps, status: pipeline.status };
+            }
+            return cam;
+          }));
+        }
+        setSystemMetrics(metrics.system);
+      }
+    },
+    reconnectInterval: 5000,
+  });
+
+  const { isConnected: isEventsConnected } = useWebSocket(`${WS_BASE_URL}/events`, {
+    onMessage: (data) => {
+      if (data.type === 'event') {
+        const newAlert: Alert = {
+          id: Date.now().toString(),
+          type: (data.severity as any) || 'medium',
+          title: data.event_type || 'New Event',
+          description: JSON.stringify(data.payload),
+          time: 'Just now',
+          camera: data.camera_id || 'Unknown',
+        };
+        setAlerts(prev => [newAlert, ...prev].slice(0, 50)); // Keep last 50
+
+        // Update stats
+        setStats(prev => ({
+          ...prev,
+          activeAlerts: prev.activeAlerts + 1,
+        }));
+      }
+    },
+    reconnectInterval: 5000,
+  });
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
@@ -121,9 +172,9 @@ function App() {
         </nav>
 
         <div className="sidebar-footer">
-          <div className="status-badge running">
+          <div className={`status-badge ${isMetricsConnected && isEventsConnected ? 'running' : 'error'}`}>
             <span className="status-dot"></span>
-            System Online
+            {isMetricsConnected && isEventsConnected ? 'System Online' : 'Connecting...'}
           </div>
         </div>
       </aside>
@@ -197,36 +248,11 @@ function App() {
             </div>
             <div className="video-grid">
               {cameras.map(camera => (
-                <div key={camera.id} className="video-feed">
-                  <div className="video-container">
-                    <div className="video-placeholder">
-                      <div className="video-placeholder-icon">📷</div>
-                      <div>{camera.name}</div>
-                    </div>
-                    <div className="video-overlay">
-                      <div className="video-badge">
-                        <span className="live-indicator"></span>
-                        LIVE
-                      </div>
-                      <div className="video-badge">
-                        {camera.fps} FPS
-                      </div>
-                    </div>
-                  </div>
-                  <div className="video-info">
-                    <div>
-                      <div className="video-title">{camera.name}</div>
-                      <div className="video-meta">{camera.location}</div>
-                    </div>
-                    <div className="video-stats">
-                      <span>👤 {camera.detections} detected</span>
-                      <span className={`status-badge ${camera.status}`}>
-                        <span className="status-dot"></span>
-                        {camera.status}
-                      </span>
-                    </div>
-                  </div>
-                </div>
+                <VideoFeed
+                  key={camera.id}
+                  camera={camera}
+                  wsUrl={`${WS_BASE_URL}/frames/${camera.id}`}
+                />
               ))}
             </div>
           </div>
